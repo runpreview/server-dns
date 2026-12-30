@@ -1,8 +1,8 @@
 #!/bin/bash
 # ============================================================
-# DNSTT Server Setup Script (Otomatik Binary + Key)
-# Untuk project SlipNet-DNSTT-SSH
-# Compatible: Debian/Ubuntu x86_64 & aarch64
+# DNSTT Server Setup Script (Otomatik)
+# Untuk Project SlipNet-DNSTT-SSH
+# Compatible: Debian/Ubuntu amd64 & aarch64
 # ============================================================
 
 green() { echo -e "\033[0;32m${1}\033[0m"; }
@@ -17,111 +17,107 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 # ============================================================
-# Deteksi arsitektur
+# 1. Deteksi arsitektur & Install Go jika belum ada
 # ============================================================
+yellow "Deteksi arsitektur sistem..."
 ARCH=$(uname -m)
 case "$ARCH" in
     x86_64|amd64) ARCH_VARIANT="amd64" ;;
     aarch64|arm64) ARCH_VARIANT="arm64" ;;
-    *) red "Arsitektur $ARCH belum didukung!"; exit 1 ;;
+    *) red "Arsitektur $ARCH tidak didukung!"; exit 1 ;;
 esac
+yellow "Arsitektur terdeteksi: $ARCH_VARIANT"
+
+# Cek & install Go jika belum ada
+if ! command -v go &>/dev/null; then
+    yellow "Go tidak ditemukan, install Go..."
+    apt-get update && apt-get install -y golang-go
+fi
+
+yellow "Pastikan binary dnstt-server sesuai arsitektur..."
 
 # ============================================================
-# Path konfigurasi akurat
+# 2. Compile binary dnstt-server dari source
 # ============================================================
 BIN_PATH="/usr/local/bin/dnstt-server"
+
+if [ ! -x "$BIN_PATH" ]; then
+    yellow "Compile dnstt-server dari source (aritektur $ARCH_VARIANT)..."
+    cd /root/dnstt
+    go build -o "$BIN_PATH" ./dnstt-server
+    chmod +x "$BIN_PATH"
+    yellow "Binary tercompile di $BIN_PATH (aritektur $ARCH_VARIANT)."
+else
+    yellow "Binary dnstt-server sudah ada di $BIN_PATH, lewati compile."
+fi
+
+# ============================================================
+# 3. Otomatis generate key pair dnstt
+# ============================================================
+yellow "Setup key pair dnstt..."
+
 KEY_DIR="/etc/dnstt"
 PRIV_KEY="$KEY_DIR/server.key"
 PUB_KEY="$KEY_DIR/server.pub"
-REPO_URL="https://raw.githubusercontent.com/runpreview/server-dns/main"
-
-# ============================================================
-# 1. Install dependencies & compile binary dnstt-server
-# ============================================================
-yellow "Update sistem & install paket kompilasi..."
-apt-get update && apt-get install -y wget curl git make gcc
-
-yellow "Compile dnstt-server dari source (aritektur $ARCH_VARIANT)..."
-cd /root/dnstt
-go mod tidy
-go build -o "$BIN_PATH" ./dnstt-server
-chmod +x "$BIN_PATH"
-yellow "Binary dnstt-server tercompile di $BIN_PATH (aritektur $ARCH_VARIANT)."
-
-# ============================================================
-# 2. Otomatis generate key pair kalau belum ada
-# ============================================================
-yellow "Cek key pair dnstt..."
 
 mkdir -p "$KEY_DIR"
 
 if [ ! -f "$PRIV_KEY" ] || [ ! -f "$PUB_KEY" ]; then
-    yellow "Key pair tidak lengkap, generate otomatis..."
+    yellow "Key pair belum ada, generate otomatis..."
     "$BIN_PATH" -gen-key -privkey-file "$PRIV_KEY" -pubkey-file "$PUB_KEY"
     yellow "Key pair dibuat di $KEY_DIR"
 else
     yellow "Key pair sudah ada, lewati generate."
 fi
 
-# Baca public key untuk dipakai di config
+# Baca public key otomatis
 PUBKEY=$(cat "$PUB_KEY" | tr -d '\n')
-yellow "Public key: $PUBKEY"
+yellow "Public key (64 hex): $PUBKEY"
 
 # ============================================================
-# 3. Setup Dropbear SSH (port 109)
+# 4. Setup Dropbear SSH (port 109)
 # ============================================================
 yellow "Setup Dropbear SSH (port 109)..."
 
-# Dropbear key generation yang kompatibel dengan aarch64/debian
-# Gunakan tipe rsa dengan size 2048 standar
-if [ ! -f /etc/dropbear/dropbear_rsa_host_key ]; then
-    dropbearkey -t rsa -f /etc/dropbear/dropbear_rsa_host_key -s 2048 2>/dev/null || \
-    { echo "dropbearkey gagal coba openssl fallback"; openssl genrsa -out /etc/dropbear/dropbear_rsa_host_key 2048 2>/dev/null; }
-fi
-if [ ! -f /etc/dropbear/dropbear_ecdsa_host_key ]; then
-    dropbearkey -t ecdsa -f /etc/dropbear/dropbear_ecdsa_host_key -s 256 2>/dev/null || \
-    { echo "ecdsa gagal"; }
-fi
-if [ ! -f /etc/dropbear/dropbear_ed25519_host_key ]; then
-    dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key 2>/dev/null || \
-    { echo "ed25519 gagal; buka manual kunci dropbear"; }
-fi
+# Generate kunci RSA Dropbear (kompatibel Debian)
+dropbearkey -t rsa -f /etc/dropbear/dropbear_rsa_host_key -s 2048 2>/dev/null
 
-# Buat user sshuser dengan password
+# Buat user sshuser
 if ! id "sshuser" >/dev/null 2>&1; then
     adduser --disabled-password --gecos "" sshuser 2>/dev/null || true
 fi
-echo "sshuser:123456" | chpasswd 2>/dev/null || echo "sshuser:x:$(id -u):$(id -g):::" > /etc/passwd
+echo "sshuser:123456" | chpasswd 2>/dev/null || true
 
-# Aktifkan dropbear
-systemctl enable dropbear 2>/dev/null || true
-systemctl start dropbear 2>/dev/null || true
-
-# Jika systemd gagal (seperti container), start dropbear manual
-if ! systemctl is-active --quiet dropbear 2>/dev/null; then
+# Aktifkan Dropbear
+if command -v systemctl &>/dev/null; then
+    systemctl enable dropbear 2>/dev/null || true
+    systemctl start dropbear 2>/dev/null || true
+    if ! systemctl is-active --quiet dropbear 2>/dev/null; then
+        dropbear -E -p 109 -r /etc/dropbear/dropbear_rsa_host_key 2>/dev/null || \
+        yellow "Catatan: Dropbear manual start gagal."
+    fi
+else
     dropbear -E -p 109 -r /etc/dropbear/dropbear_rsa_host_key 2>/dev/null || \
-    { echo "Dropbear start gagal, cek manual"; }
+    yellow "Catatan: Dropbear start gagal (tidak ada systemctl)."
 fi
 
-yellow "Dropbear SSH aktif di port 109 (dan 22 default)."
+yellow "Dropbear SSH aktif di port 109."
 
 # ============================================================
-# 4. Prompt domain & upstream
+# 5. Input Domain & Upstream
 # ============================================================
+yellow "Input parameter APK..."
+
 read -p "Masukkan domain (contoh: vpn.mydns.me): " DNS_DOMAIN
 DNS_DOMAIN=${DNS_DOMAIN:-vpn.mydns.me}
-read -p "Masukkan upstream address (contoh: 127.0.0.1:109 atau IP:PORT): " DNS_UPSTREAM
 
-# Jika kosong, gunakan default sesuai arahan Anda
-if [ -z "$DNS_UPSTREAM" ]; then
-    DNS_UPSTREAM="127.0.0.1:109"
-    yellow "Upstream tidak diisi, menggunakan default: $DNS_UPSTREAM"
-fi
+read -p "Masukkan upstream address (contoh: 127.0.0.1:109): " DNS_UPSTREAM
+DNS_UPSTREAM=${DNS_UPSTREAM:-127.0.0.1:109}
 
 # ============================================================
-# 5. Setup systemd service untuk dnstt server
+# 6. Setup Systemd Service (coba aktifkan)
 # ============================================================
-yellow "Mulai dnstt server..."
+yellow "Setup systemd service..."
 
 cat > /etc/systemd/system/dnstt.service <<EOF
 [Unit]
@@ -130,7 +126,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=$BIN_PATH -udp=:53 -privkey-file $PRIV_KEY $DNS_DOMAIN $DNS_UPSTREAM
+ExecStart=/usr/local/bin/dnstt-server -udp=:53 -privkey-file /etc/dnstt/server.key $DNS_DOMAIN $DNS_UPSTREAM
 Restart=on-failure
 RestartSec=5
 
@@ -138,35 +134,39 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable dnstt
-systemctl start dnstt
+if command -v systemctl &>/dev/null; then
+    systemctl daemon-reload
+    systemctl enable dnstt 2>/dev/null || true
+    systemctl start dnstt 2>/dev/null || yellow "Catatan: systemctl start gagal (bisa dijalankan manual)."
+fi
 
-yellow "DNSTT server sedang berjalan di port 53 (UDP)."
+yellow "DNSTT server di-configurasi di port 53 (UDP)."
 
 # ============================================================
-# Selesai
+# 7. Keluarkan Parameter Siap Copy ke APK
 # ============================================================
+V4_IP=$(hostname -I | awk '{print $1}' | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' || echo "127.0.0.1")
+
 yellow "========================================"
 yellow "INSTALASI SELESAI"
 yellow "========================================"
-yellow "Binary: $BIN_PATH"
-yellow "Folder key: $KEY_DIR"
-yellow "Private key: $PRIV_KEY"
+yellow "Binary: /usr/local/bin/dnstt-server"
+yellow "Folder key: /etc/dnstt"
+yellow "Private key: /etc/dnstt/server.key"
 yellow "Public key: $PUBKEY"
 yellow "Dropbear SSH: active (port 109)"
-yellow "DNSTT service: active"
 yellow ""
-yellow "Parameter buat diisi di APK (TunnelConfig.java):"
+yellow "Parameter BUAT DIISI di APK (TunnelConfig.java):"
 yellow "  - Domain: $DNS_DOMAIN"
 yellow "  - Pubkey: $PUBKEY (64 hex chars - sudah otomatis dibuat)"
 yellow "  - Resolver: 8.8.8.8 (atau manual di APK)"
-yellow "  - SSH Host: $(hostname -I | awk '{print $1}')"
+yellow "  - SSH Host: $V4_IP"
 yellow "  - SSH Port: 109"
 yellow "  - SSH User: sshuser"
 yellow "  - SSH Password: 123456"
 yellow "========================================"
-yellow "Catatan: Binary di-compile dari source /root/dnst sesuai arsitektur VPS."
-yellow "Key pair di-generate otomatis di server."
-yellow "Jalankan ulang script kalau butuh key baru."
+yellow "Catatan:"
+yellow "  - Key pair di-generate otomatis di server."
+yellow "  - Jika systemd gagal (container), jalankan manual:"
+yellow "    dnstt-server -udp=:53 -privkey-file /etc/dnstt/server.key domain.com 127.0.0.1:109 &"
 yellow "========================================"
