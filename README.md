@@ -58,12 +58,43 @@ Setelah instalasi selesai, ambil nilai berikut masukin ke APK:
 - Coba `ssh -p 109 sshuser@<IP-VPS>` (untuk DNSTT)
 - Atau cek status service: `systemctl status dnstt` / `systemctl status slowdns`
 
+## 4. Cara Instalasi Tanpa Git Clone (Pakai curl)
+
+Bisa langsung download dan jalan dari GitHub tanpa perlu `git clone`:
+
+### Untuk DNSTT (port 109):
+```bash
+bash <(curl -sSL https://raw.githubusercontent.com/runpreview/server-dns/main/setup-dnstt-server.sh)
+```
+
+### Untuk SlowDNS (port 443):
+```bash
+bash <(curl -sSL https://raw.githubusercontent.com/runpreview/server-dns/main/setup-slowdns-server.sh)
+```
+
+**Penjelasan perintah:**
+- `curl -sSL` = *silent*, follow redirect, show error output
+- `https://raw.githubusercontent.com/runpreview/server-dns/main/...` = ambil file dari branch `main` repo `runpreview/server-dns`
+- `<(curl ...)` = jalankan hasil download langsung di `bash`
+
+### Contoh manual (tanpa pipe ke bash):
+```bash
+# Download terlebih dahulu
+curl -sSL https://raw.githubusercontent.com/runpreview/server-dns/main/setup-dnstt-server.sh -o setup-dnstt.sh
+
+# Lalu baca isi sebelum jalan
+nano setup-dnstt.sh
+
+# Kalau sudah yakin, jalankan
+bash setup-dnstt.sh
+```
+
 ## Catatan
 - Public key (`server.pub`) bersifat **pasangan unik** dengan private key (`server.key`).
 - Key ini hanya bisa dipakai di APK `SlipNet-DNSTT-SSH` yang sesuai.
 - Buat APK lain butuh key baru yang sesuai dengan private key server APK tersebut.
 - Script butuh **root** untuk install paket dan service.
-- Jika di container tanpa systemd, dnstt-server bisa dijalankan manual:
+- Kalau di container tanpa systemd, dnstt-server bisa dijalankan manual:
   ```bash
   dnstt-server -udp=:53 -privkey-file /etc/dnstt/server.key domain.com 127.0.0.1:109 &
   ```
