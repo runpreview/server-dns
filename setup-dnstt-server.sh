@@ -1,9 +1,9 @@
 #!/bin/bash
 # ============================================================
-# DNSTT + Dropbear Server Setup Script
+# DNSTT Server Setup Script (Otomatik Binary + Key)
 # Untuk project SlipNet-DNSTT-SSH
 # ============================================================
-# Sudah ada di /root/dnstt (sources Go original)
+# Otomatis: cek binary, generate key, setup dropbear, service
 # ============================================================
 green() { echo -e "\033[0;32m${1}\033[0m"; }
 red() { echo -e "\033[0;31m${1}\033[0m"; }
@@ -17,79 +17,65 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 # ============================================================
-# Buat folder server
+# Path konfigurasi akurat
 # ============================================================
-SERV_DIR="/opt/dnstt-server"
-mkdir -p "$SERV_DIR"
-cd "$SERV_DIR"
-yellow "Folder server dibuat: $SERV_DIR"
+BIN_PATH="/usr/local/bin/dnstt-server"
+KEY_DIR="/etc/dnstt"
+PRIV_KEY="$KEY_DIR/server.key"
+PUB_KEY="$KEY_DIR/server.pub"
+REPO_BIN_URL="https://raw.githubusercontent.com/runpreview/server-dns/main/dnstt-server"
 
 # ============================================================
-# Pastikan dnstt-server sudah ter-build
+# 1. Cek & install binary dnstt-server
 # ============================================================
-if [ ! -x /usr/local/bin/dnstt-server ]; then
-    yellow "Compiling dnstt-server dari source..."
-    cd /root/dnstt
-    go build -o /usr/local/bin/dnstt-server ./dnstt-server
-    yellow "dnstt-server tercompile."
+if [ ! -x "$BIN_PATH" ]; then
+    yellow "Binary dnstt-server not found at $BIN_PATH, downloading from repo..."
+    mkdir -p /usr/local/bin
+    curl -sL "$REPO_BIN_URL" -o "$BIN_PATH"
+    chmod +x "$BIN_PATH"
+    if [ ! -x "$BIN_PATH" ]; then
+        red "Gagal download binary! Cek koneksi atau URL: $REPO_BIN_URL"
+        exit 1
+    fi
+    yellow "Binary dnstt-server terinstall di $BIN_PATH"
 else
-    yellow "dnstt-server sudah ada di /usr/local/bin/"
+    yellow "Binary dnstt-server sudah ada di $BIN_PATH, lewati download."
 fi
 
 # ============================================================
-# Generate keypair dnstt
+# 2. Otomatis generate key pair kalau belum ada
 # ============================================================
-yellow "Generate keypair dnstt..."
+yellow "Cek key pair dnstt..."
 
-read -p "Masukkan path untuk private key (default: /etc/dnstt/server.key): " PRIVKEY_PATH
-PRIVKEY_PATH=${PRIVKEY_PATH:-/etc/dnstt/server.key}
+mkdir -p "$KEY_DIR"
 
-read -p "Masukkan path untuk public key (default: /etc/dnstt/server.pub): " PUBKEY_PATH
-PUBKEY_PATH=${PUBKEY_PATH:-/etc/dnstt/server.pub}
-
-if [ ! -f "$PRIVKEY_PATH" ]; then
-    mkdir -p /etc/dnstt
-    dnstt-server -gen-key -privkey-file "$PRIVKEY_PATH" -pubkey-file "$PUBKEY_PATH"
-    yellow "Keypair dnstt dibuat di $PRIVKEY_PATH dan $PUBKEY_PATH"
+if [ ! -f "$PRIV_KEY" ] || [ ! -f "$PUB_KEY" ]; then
+    yellow "Key pair tidak lengkap, generate otomatis..."
+    $BIN_PATH -gen-key -privkey-file "$PRIV_KEY" -pubkey-file "$PUB_KEY"
+    yellow "Key pair dibuat di $KEY_DIR"
 else
-    yellow "Key sudah ada, lewati generate."
+    yellow "Key pair sudah ada, lewati generate."
 fi
 
 # Baca public key untuk dipakai di config
-PUBKEY=$(cat "$PUBKEY_PATH" | tr -d '\n')
+PUBKEY=$(cat "$PUB_KEY" | tr -d '\n')
 yellow "Public key: $PUBKEY"
 
 # ============================================================
-# Prompt domain & upstream
+# 3. Prompt domain & upstream
 # ============================================================
 read -p "Masukkan domain (contoh: vpn.mydns.me): " DNS_DOMAIN
-read -p "Masukkan upstream address (contoh: 127.0.0.1:22 atau IP:PORT): " DNS_UPSTREAM
+read -p "Masukkan upstream address (contoh: 127.0.0.1:109 atau IP:PORT): " DNS_UPSTREAM
 
-# Validasi upstream
 if [ -z "$DNS_UPSTREAM" ]; then
     red "Upstream address wajib diisi! Exiting..."
     exit 1
 fi
 
 # ============================================================
-# Buat konfigurasi dnstt server
+# 4. Setup Dropbear SSH (port 109 sesuai request)
 # ============================================================
-yellow "Konfigurasi dnstt server..."
-
-cat > "$SERV_DIR/dnstt.conf" <<EOF
-DOMAIN=$DNS_DOMAIN
-PUBKEY=$PUBKEY
-UPSTREAM=$DNS_UPSTREAM
-PRIVKEY=$PRIVKEY_PATH
-PUBKEY_FILE=$PUBKEY_PATH
-EOF
-
-yellow "Konfigurasi dnstt.conf dibuat."
-
-# ============================================================
-# Setup Dropbear SSH (compatible dengan APK)
-# ============================================================
-yellow "Setup Dropbear SSH..."
+yellow "Setup Dropbear SSH (port 109)..."
 
 cat > /etc/default/dropbear <<EOF
 NO_START=0
@@ -110,18 +96,16 @@ if [ ! -f /etc/dropbear/dropbear_ed25519_host_key ]; then
     dropbearkey -t ED25519 -f /etc/dropbear/dropbear_ed25519_host_key
 fi
 
-# Buat user dropbear/ssh
 read -p "Masukkan password untuk user ssh: " DB_PASS
 echo "sshuser:$DB_PASS" | chpasswd
 
-# Aktifkan dropbear
 systemctl enable dropbear 2>/dev/null || true
 systemctl start dropbear 2>/dev/null || true
 
-yellow "Dropbear SSH aktif di port 443 (dan 22 default)."
+yellow "Dropbear SSH aktif di port 109 (dan 22 default)."
 
 # ============================================================
-# Setup systemd service untuk dnstt server
+# 5. Setup systemd service untuk dnstt server
 # ============================================================
 yellow "Mulai dnstt server..."
 
@@ -132,7 +116,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/dnstt-server -udp=:53 -privkey-file $PRIVKEY_PATH $DNS_DOMAIN $DNS_UPSTREAM
+ExecStart=$BIN_PATH -udp=:53 -privkey-file $PRIV_KEY $DNS_DOMAIN $DNS_UPSTREAM
 Restart=on-failure
 RestartSec=5
 
@@ -144,7 +128,7 @@ systemctl daemon-reload
 systemctl enable dnstt
 systemctl start dnstt
 
-yellow "DNSTT server sedang berjalan."
+yellow "DNSTT server sedang berjalan di port 53 (UDP)."
 
 # ============================================================
 # Selesai
@@ -152,23 +136,22 @@ yellow "DNSTT server sedang berjalan."
 yellow "========================================"
 yellow "INSTALASI SELESAI"
 yellow "========================================"
-yellow "Folder server: $SERV_DIR"
-yellow "Config file: $SERV_DIR/dnstt.conf"
-yellow "Private key: $PRIVKEY_PATH"
+yellow "Binary: $BIN_PATH"
+yellow "Folder key: $KEY_DIR"
+yellow "Private key: $PRIV_KEY"
 yellow "Public key: $PUBKEY"
-yellow "SlowDNS/DNSTT service: active"
-yellow "Dropbear SSH: active (port 443 + 22)"
+yellow "Dropbear SSH: active (port 109)"
+yellow "DNSTT service: active"
 yellow ""
-yellow "Parameter untuk diisi di APK (TunnelConfig):"
+yellow "Parameter buat diisi di APK (TunnelConfig.java):"
 yellow "  - Domain: $DNS_DOMAIN"
-yellow "  - Pubkey: $PUBKEY (64 hex chars)"
-yellow "  - Resolver: 8.8.8.8 (atau bisa manual di APK)"
+yellow "  - Pubkey: $PUBKEY (64 hex chars - sudah otomatis dibuat)"
+yellow "  - Resolver: 8.8.8.8 (atau manual di APK)"
 yellow "  - SSH Host: $(hostname -I | awk '{print $1}')"
-yellow "  - SSH Port: 443"
+yellow "  - SSH Port: 109"
 yellow "  - SSH User: sshuser"
 yellow "  - SSH Password: $DB_PASS"
-yellow "  - SSH Key: (opsional, bisa dikosongkan pakai password)"
 yellow "========================================"
-yellow "Catatan: DNSTT menggunakan KCP+Noise tunneling lewat DNS TXT records."
-yellow "Sedangkan SlowDNS hanya enkripsi DNS sederhana."
+yellow "Catatan: Key pair di-generate otomatis di server."
+yellow "Jalankan ulang script kalau butuh key baru."
 yellow "========================================"
