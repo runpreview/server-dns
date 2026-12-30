@@ -20,13 +20,14 @@ fi
 # 1. Deteksi arsitektur & Install Go jika belum ada
 # ============================================================
 yellow "Deteksi arsitektur sistem..."
-ARCH=$(uname -m)
-case "$ARCH" in
-    x86_64|amd64) ARCH_VARIANT="amd64" ;;
-    aarch64|arm64) ARCH_VARIANT="arm64" ;;
-    *) red "Arsitektur $ARCH tidak didukung!"; exit 1 ;;
+# Gunakan dpkg --print-architecture agar andal di Debian/Ubuntu cloud
+ARCH_VARIANT=$(dpkg --print-architecture)
+case "$ARCH_VARIANT" in
+    amd64) ARCH_VARIANT="amd64" ;;
+    arm64) ARCH_VARIANT="arm64" ;;
+    *) red "Arsitektur $ARCH_VARIANT tidak didukung!"; exit 1 ;;
 esac
-yellow "Arsitektur terdeteksi: $ARCH_VARIANT"
+yellow "Arsitektur terdeteksi (dpkg): $ARCH_VARIANT"
 
 # Cek & install Go jika belum ada
 if ! command -v go &>/dev/null; then
