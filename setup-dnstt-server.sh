@@ -3,6 +3,8 @@
 # DNSTT Server Setup (Binary + Key + Dropbear)
 # Untuk Project SlipNet-DNSTT-SSH
 # Compatible: Debian/Ubuntu amd64 & arm64
+# Tidak ada git clone, semua diunduh dari repo
+# Key pair di-generate otomatis saat instalasi
 # ============================================================
 
 GREEN='\033[0;32m'
@@ -14,7 +16,7 @@ BIN_PATH="/usr/local/bin/dnstt-server"
 KEY_DIR="/etc/dnstt"
 PRIV_KEY="$KEY_DIR/server.key"
 PUB_KEY="$KEY_DIR/server.pub"
-SRC_DIR="/root/dnstt"
+REPO_RAW="https://raw.githubusercontent.com/runpreview/server-dns/main"
 
 cek_root() {
     if [ "$(id -u)" != "0" ]; then
@@ -24,23 +26,31 @@ cek_root() {
 }
 
 install_deps() {
-    echo "[1] Install paket dasar (go, dropbear, curl, git)..."
-    apt-get update -qq && apt-get install -y -qq golang-go dropbear curl git >/dev/null 2>&1
+    echo "[1] Install paket dasar (go, dropbear, curl, git, unzip)..."
+    apt-get update -qq && apt-get install -y -qq golang-go dropbear curl git unzip >/dev/null 2>&1
     echo -e "${GREEN}    OK${NC}"
 }
 
-compile_binary() {
-    echo "[2] Compile dnstt-server dari source $SRC_DIR..."
-    if [ ! -d "$SRC_DIR" ]; then
-        echo -e "${RED}[X] Folder source $SRC_DIR tidak ditemukan!${NC}"
-        echo "    Pastikan source dnstt sudah di-clone di /root/dnstt"
+download_binary() {
+    echo "[2] Unduh binary dnstt-server dari repo sesuai arsitektur..."
+
+    # Deteksi arsitektur via dpkg (andalan Debian/Ubuntu)
+    ARCH_VARIANT=$(dpkg --print-architecture)
+    case "$ARCH_VARIANT" in
+        amd64) BIN_FILE="dnstt-server-amd64" ;;
+        arm64) BIN_FILE="dnstt-server-arm64" ;;
+        *) echo -e "${RED}[X] Arsitektur $ARCH_VARIANT tidak didukung.${NC}"; exit 1 ;;
+    esac
+    echo -e "${GREEN}    Arsitektur: $ARCH_VARIANT -> $BIN_FILE${NC}"
+
+    curl -sSL "$REPO_RAW/$BIN_FILE" -o "$BIN_PATH"
+    chmod +x "$BIN_PATH"
+
+    if [ ! -x "$BIN_PATH" ]; then
+        echo -e "${RED}[X] Gagal unduh binary $BIN_FILE dari repo${NC}"
         exit 1
     fi
-    cd "$SRC_DIR"
-    go mod tidy >/dev/null 2>&1
-    go build -o "$BIN_PATH" ./dnstt-server
-    chmod +x "$BIN_PATH"
-    echo -e "${GREEN}    Binary siap di $BIN_PATH${NC}"
+    echo -e "${GREEN}    Binary siap di $BIN_PATH ($ARCH_VARIANT)${NC}"
 }
 
 generate_key() {
@@ -59,7 +69,6 @@ generate_key() {
 setup_dropbear() {
     echo "[4] Setup Dropbear SSH di port 109..."
 
-    # Config dropbear
     cat > /etc/default/dropbear <<EOF
 NO_START=0
 DROPBEAR_PORT=109
@@ -68,22 +77,18 @@ DROPBEAR_RECEIVE=4096
 DROPBEAR_MAXSESSIONS=4
 EOF
 
-    # Generate host key RSA
     dropbearkey -t rsa -f /etc/dropbear/dropbear_rsa_host_key -s 2048 2>/dev/null || true
 
-    # Buat user sshuser
     if ! id "sshuser" >/dev/null 2>&1; then
         adduser --disabled-password --gecos "" sshuser 2>/dev/null || true
     fi
     echo "sshuser:123456" | chpasswd 2>/dev/null || true
 
-    # Start dropbear
     if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files 2>/dev/null | grep -q '^dropbear\.service'; then
         systemctl enable dropbear >/dev/null 2>&1 || true
         systemctl start dropbear >/dev/null 2>&1 || true
     fi
 
-    # Fallback manual start kalau systemd tidak aktif (container)
     if ! pgrep -x dropbear >/dev/null 2>&1; then
         dropbear -E -p 109 -r /etc/dropbear/dropbear_rsa_host_key 2>/dev/null || true
     fi
@@ -152,7 +157,7 @@ output_param() {
 main() {
     cek_root
     install_deps
-    compile_binary
+    download_binary
     generate_key
     setup_dropbear
     setup_service
